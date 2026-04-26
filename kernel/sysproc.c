@@ -105,3 +105,18 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+uint64
+sys_interpose(void)
+{
+  int mask;
+  char path[MAXPATH];
+  argint(0, &mask);
+  if(argstr(1, path, MAXPATH) < 0)
+    return -1;
+  myproc()->mask = mask;
+  if(strlen(path) > 0) {
+    safestrcpy(myproc()->buff, path, sizeof(myproc()->buff));
+  }
+  return 0;
+}

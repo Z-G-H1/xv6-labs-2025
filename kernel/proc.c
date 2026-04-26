@@ -272,7 +272,8 @@ kfork(void)
     return -1;
   }
   np->sz = p->sz;
-
+  np->mask = p->mask;
+  safestrcpy(np->buff, p->buff, sizeof(p->buff));
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
 
