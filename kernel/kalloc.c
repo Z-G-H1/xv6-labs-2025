@@ -21,11 +21,12 @@ struct run {
 struct {
   struct spinlock lock;
   struct run *freelist;
-} kmem;
+} kmem, kmem_super;
 
 void
 kinit()
 {
+  initlock(&kmem_super.lock, "kmem_super");
   initlock(&kmem.lock, "kmem");
   freerange(end, (void*)PHYSTOP);
 }
@@ -33,10 +34,53 @@ kinit()
 void
 freerange(void *pa_start, void *pa_end)
 {
+  char *a;
+  a = (char*)SUPERPGROUNDUP((uint64)pa_start);
   char *p;
   p = (char*)PGROUNDUP((uint64)pa_start);
+  for(;p + PGSIZE <= a; p += PGSIZE)
+    kfree(p);
+  
+  for(int i=0; i<32; i++){
+    if(a + SUPERPGSIZE > (char*)pa_end)
+      break;
+    superfree(a);
+    a += SUPERPGSIZE;
+  }
+  p = (char*)PGROUNDUP((uint64)a);
   for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
     kfree(p);
+}
+
+void superfree(void *pa) {
+  struct run *r;
+
+  if((uint64)pa % SUPERPGSIZE != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
+    panic("superfree");
+
+  memset(pa, 1, SUPERPGSIZE);
+
+  r = (struct run*)pa;
+
+  acquire(&kmem_super.lock);
+  r->next = kmem_super.freelist;
+  kmem_super.freelist = r;
+  release(&kmem_super.lock);
+}
+
+void *
+superalloc(void) {
+  struct run *r;
+
+  acquire(&kmem_super.lock);
+  r = kmem_super.freelist;
+  if(r)
+    kmem_super.freelist = r->next;
+  release(&kmem_super.lock);
+
+  if(r)
+    memset((char*)r, 5, SUPERPGSIZE);
+  return (void*)r;
 }
 
 // Free the page of physical memory pointed at by pa,
