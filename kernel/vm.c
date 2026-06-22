@@ -299,7 +299,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
@@ -307,14 +306,14 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
     if((*pte & PTE_V) == 0)
       continue;   // physical page hasn't been allocated
     pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
+    if(*pte & PTE_W) {
+      *pte &= ~PTE_W;
+      *pte |= PTE_COW;
     }
+    flags = PTE_FLAGS(*pte);
+    if(mappages(new, i, PGSIZE, pa, flags) != 0)
+      goto err;
+    kaddref((void*)pa);
   }
   return 0;
 
@@ -342,9 +341,9 @@ uvmclear(pagetable_t pagetable, uint64 va)
 int
 copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
-  uint64 n, va0, pa0;
+  uint64 n, va0, pa0, pa;
   pte_t *pte;
-
+  char *mem;
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
     if(va0 >= MAXVA)
@@ -359,6 +358,19 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
     pte = walk(pagetable, va0, 0);
     // forbid copyout over read-only user text pages.
+    if(*pte & PTE_COW) {
+      if((mem = kalloc()) == 0) {
+        return -1;
+      }
+      pa = PTE2PA(*pte);
+      memmove(mem, (void *)pa, PGSIZE);
+      uint flags = PTE_FLAGS(*pte);
+      *pte = PA2PTE(mem) | flags;
+      *pte |= PTE_W;
+      *pte &= ~PTE_COW;
+      kfree((void *)pa);
+      pa0 = (uint64)mem;
+    }
     if((*pte & PTE_W) == 0)
       return -1;
       
@@ -452,11 +464,33 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 uint64
 vmfault(pagetable_t pagetable, uint64 va, int read)
 {
-  uint64 mem;
+  char *memory;
+  uint64 mem,pa;
   struct proc *p = myproc();
 
   if (va >= p->sz)
     return 0;
+
+  if(!read) {
+    pte_t *pte = walk(pagetable, va, 0);
+    if(pte == 0 || (*pte & PTE_V) == 0){
+      return 1;
+    }
+    if(*pte & PTE_COW) {
+      if((memory = kalloc()) == 0) {
+        return 1;
+      }
+      pa = PTE2PA(*pte);
+      memmove(memory, (void *)pa, PGSIZE);
+      uint flags = PTE_FLAGS(*pte);
+      *pte = PA2PTE(memory) | flags;
+      *pte |= PTE_W;
+      *pte &= ~PTE_COW;
+      kfree((void *)pa);
+      return 0;
+    }
+  }
+
   va = PGROUNDDOWN(va);
   if(ismapped(pagetable, va)) {
     return 0;
